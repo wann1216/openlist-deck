@@ -1,0 +1,20 @@
+#!/bin/bash
+# OpenList 掌机壳启动器（Steam 库 / 桌面都指到这里）
+export GDK_BACKEND=x11
+export GI_TYPELIB_PATH=/usr/lib64/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}
+_GS_ENV="/run/user/${UID:-1000}/gamescope-environment"
+if [ -r "$_GS_ENV" ]; then
+  while IFS='=' read -r k v; do
+    case "$k" in DISPLAY|GAMESCOPE_WAYLAND_DISPLAY) export "$k=$v" ;; esac
+  done < "$_GS_ENV"
+fi
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${UID:-1000}}"
+[ -n "${GAMESCOPE_WAYLAND_DISPLAY:-}" ] && export WAYLAND_DISPLAY="$GAMESCOPE_WAYLAND_DISPLAY"
+if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+  _keep=""; _ifs="$IFS"; IFS=':'
+  for _p in $LD_LIBRARY_PATH; do
+    case "$_p" in */.local/share/Steam/*|*steamrt*|*steam-runtime*|"") ;; *) _keep="${_keep:+$_keep:}$_p" ;; esac
+  done
+  IFS="$_ifs"; [ -n "$_keep" ] && export LD_LIBRARY_PATH="$_keep" || unset LD_LIBRARY_PATH
+fi
+exec python3 -u "$HOME/.local/opt/openlist-app/app.py"
