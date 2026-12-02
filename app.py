@@ -1053,6 +1053,145 @@ def bd_dlink(inner_path):
     return url
 
 
+
+# ───────────── 下载管理（应用内队列，带进度/暂停/继续/取消） ─────────────
+DL_DIR = os.path.join(HOME, "Downloads")
+DL = {}
+DL_SEQ = [0]
+DL_LOCK = threading.Lock()
+
+
+def _dl_open(path, offset):
+    """打开远端文件流；offset>0 时尝试 Range 续传。返回 (resp, total)。"""
+    if path == BD_MOUNT or path.startswith(BD_MOUNT + "/"):
+        inner = path[len(BD_MOUNT):] or "/"
+        url = bd_dlink(inner)
+        headers = {"Cookie": _bd_cookie(), "User-Agent": BD_UA, "Referer": "https://pan.baidu.com/"}
+        total = 0
+    else:
+        data = fs_get(path)
+        url = data.get("raw_url")
+        if not url:
+            raise RuntimeError("没有拿到下载直链")
+        headers = {}
+        total = int(data.get("size") or 0)
+    if offset > 0:
+        headers["Range"] = "bytes=%d-" % offset
+    req = urllib.request.Request(url, headers=headers)
+    resp = urllib.request.urlopen(req, timeout=60)
+    clen = int(resp.headers.get("Content-Length") or 0)
+    if clen:
+        total = (offset + clen) if resp.status == 206 else clen
+    return resp, total
+
+
+def _dl_worker(tid):
+    t = DL.get(tid)
+    if not t:
+        return
+    tmp = t["tmp"]
+    try:
+        have = os.path.getsize(tmp) if os.path.exists(tmp) else 0
+        resp, total = _dl_open(t["path"], have)
+        t["total"] = total or t["total"]
+        mode = "ab" if have and resp.status == 206 else "wb"
+        if mode == "wb":
+            have = 0
+            t["done"] = 0
+        t0 = time.time()
+        base = have
+        with open(tmp, mode) as f:
+            while True:
+                st = t["state"]
+                if st == "pause":
+                    t["state"] = "paused"
+                    return
+                if st == "cancel":
+                    resp.close()
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+                    t["state"] = "canceled"
+                    return
+                chunk = resp.read(262144)
+                if not chunk:
+                    break
+                f.write(chunk)
+                have += len(chunk)
+                t["done"] = have
+                t["speed"] = (have - base) / max(0.001, time.time() - t0)
+        resp.close()
+        if t["state"] == "cancel":
+            return
+        os.replace(tmp, t["target"])
+        t["state"] = "done"
+        t["speed"] = 0
+        t["done"] = t["total"] or have
+        log("[dl] 完成 %s (%d 字节)" % (t["name"], have))
+    except Exception as exc:  # noqa: BLE001
+        t["state"] = "error"
+        t["error"] = str(exc)[:160]
+        log("[dl] 失败 %s: %s" % (t.get("name"), exc))
+
+
+def dl_start(path):
+    name = os.path.basename(path.rstrip("/")) or "download"
+    os.makedirs(DL_DIR, exist_ok=True)
+    with DL_LOCK:
+        for t in DL.values():
+            if t["path"] == path and t["state"] in ("run", "paused", "pause"):
+                return t
+        DL_SEQ[0] += 1
+        tid = str(DL_SEQ[0])
+        target = os.path.join(DL_DIR, name)
+        base, ext = os.path.splitext(target)
+        i = 1
+        while os.path.exists(target):
+            target = "%s (%d)%s" % (base, i, ext)
+            i += 1
+        t = {"id": tid, "name": name, "path": path, "target": target,
+             "tmp": target + ".part", "done": 0, "total": 0, "speed": 0,
+             "state": "run", "error": ""}
+        DL[tid] = t
+    threading.Thread(target=_dl_worker, args=(tid,), daemon=True).start()
+    log("[dl] 开始 %s -> %s" % (name, target))
+    return t
+
+
+def dl_action(tid, do):
+    t = DL.get(tid)
+    if not t:
+        raise RuntimeError("任务不存在")
+    if do == "pause" and t["state"] == "run":
+        t["state"] = "pause"
+    elif do == "resume" and t["state"] in ("paused", "pause", "error"):
+        t["state"] = "run"
+        threading.Thread(target=_dl_worker, args=(tid,), daemon=True).start()
+    elif do == "cancel" and t["state"] != "done":
+        t["state"] = "cancel"
+    elif do in ("open", "install"):
+        target = t["target"] if t["state"] == "done" else os.path.dirname(t["target"])
+        subprocess.Popen(["xdg-open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if do == "install":
+            log("[dl] 交给系统打开安装：%s" % target)
+    elif do == "delete":
+        with DL_LOCK:
+            DL.pop(tid, None)
+        for f in (t.get("tmp"), t.get("target")):
+            try:
+                if f and os.path.exists(f):
+                    os.remove(f)
+            except OSError as exc:
+                log("[dl] 删除失败 %s: %s" % (f, exc))
+        log("[dl] 已删除 %s" % t.get("name"))
+        return t
+    elif do == "clear":
+        with DL_LOCK:
+            DL.pop(tid, None)
+    return t
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -1103,6 +1242,31 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(zip_read_entry((q.get("path") or [""])[0],
                                           (q.get("entry") or [""])[0],
                                           (q.get("inner") or [""])[0]))
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "error": str(exc)}, 500)
+            return
+        if u.path == "/api/media":
+            p = (q.get("path") or [""])[0]
+            local = (q.get("local") or ["0"])[0] == "1"
+            return self._serve_media(p, local)
+        if u.path == "/api/dl/list":
+            with DL_LOCK:
+                items = sorted(DL.values(), key=lambda x: int(x["id"]), reverse=True)
+            self._json({"ok": True, "items": items})
+            return
+        if u.path == "/api/dl/start":
+            try:
+                p = (q.get("path") or [""])[0]
+                t = dl_start(p)
+                self._json({"ok": True, "task": t})
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "error": str(exc)}, 500)
+            return
+        if u.path == "/api/dl/action":
+            try:
+                tid = (q.get("id") or [""])[0]
+                do = (q.get("do") or [""])[0]
+                self._json({"ok": True, "task": dl_action(tid, do)})
             except Exception as exc:  # noqa: BLE001
                 self._json({"ok": False, "error": str(exc)}, 500)
             return
@@ -1195,8 +1359,104 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(raw)))
+        # 不给缓存：改了 ui 之后重启就能看到，不用清 WebKit 磁盘缓存
+        self.send_header("Cache-Control", "no-store, must-revalidate")
         self.end_headers()
         self.wfile.write(raw)
+
+
+    # ── 视频/音频流：支持 Range，方便拖动进度条 ──
+    def _serve_media(self, path, local):
+        mime = {
+            ".mp4": "video/mp4", ".m4v": "video/mp4", ".mkv": "video/x-matroska",
+            ".webm": "video/webm", ".mov": "video/quicktime", ".avi": "video/x-msvideo",
+            ".ts": "video/mp2t", ".flv": "video/x-flv",
+            ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".flac": "audio/flac",
+            ".wav": "audio/wav", ".ogg": "audio/ogg",
+        }.get(os.path.splitext(path)[1].lower(), "application/octet-stream")
+        rng = self.headers.get("Range") or ""
+        start, end = 0, None
+        if rng.startswith("bytes="):
+            try:
+                a, _, b = rng[6:].partition("-")
+                start = int(a) if a else 0
+                end = int(b) if b else None
+            except ValueError:
+                start, end = 0, None
+
+        if local:
+            fp = path if os.path.isabs(path) else os.path.join(DL_DIR, path)
+            if not os.path.exists(fp):
+                return self.send_error(404)
+            total = os.path.getsize(fp)
+            if end is None or end >= total:
+                end = total - 1
+            length = max(0, end - start + 1)
+            self.send_response(206 if rng else 200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(length))
+            if rng:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, total))
+            self.end_headers()
+            try:
+                with open(fp, "rb") as f:
+                    f.seek(start)
+                    left = length
+                    while left > 0:
+                        chunk = f.read(min(256 * 1024, left))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        left -= len(chunk)
+            except Exception:  # noqa: BLE001
+                pass
+            return
+
+        # 远端：转发 Range 给 OpenList/百度的直链
+        try:
+            if path == BD_MOUNT or path.startswith(BD_MOUNT + "/"):
+                url = bd_dlink(path[len(BD_MOUNT):] or "/")
+                hdrs = {"Cookie": _bd_cookie(), "User-Agent": BD_UA, "Referer": "https://pan.baidu.com/"}
+                total = 0
+            else:
+                data = fs_get(path)
+                url = data.get("raw_url")
+                hdrs = {}
+                total = int(data.get("size") or 0)
+            if rng:
+                hdrs["Range"] = rng
+            req = urllib.request.Request(url, headers=hdrs)
+            resp = urllib.request.urlopen(req, timeout=60)
+        except Exception as exc:  # noqa: BLE001
+            log("[media] 取流失败:", exc)
+            return self.send_error(502, str(exc))
+
+        status = resp.status
+        clen = resp.headers.get("Content-Length")
+        self.send_response(206 if status == 206 else 200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-store")
+        if clen:
+            self.send_header("Content-Length", clen)
+        if resp.headers.get("Content-Range"):
+            self.send_header("Content-Range", resp.headers["Content-Range"])
+        self.end_headers()
+        try:
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            try:
+                resp.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _download(self, path):
         name = os.path.basename(path) or "download.bin"
