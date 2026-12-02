@@ -518,3 +518,14 @@ input { -webkit-user-select: text; user-select: text; }
   color: var(--ink2);
   font-weight: 600;
 }
+
+/* ---- 键鼠版（2026-12-02）：悬停高亮与可点提示，替代手柄焦点提示 ---- */
+.tile { cursor: pointer; }
+.tile:hover { border-color: rgba(255, 255, 255, 0.6); }
+.srow { cursor: pointer; }
+.srow:hover { background: rgba(255, 255, 255, 0.09); }
+.key { cursor: pointer; }
+.key:hover { background: rgba(255, 255, 255, 0.2); }
+.acts span { cursor: pointer; padding: 2px 6px; border-radius: 6px; }
+.acts span:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+.gear { cursor: pointer; }

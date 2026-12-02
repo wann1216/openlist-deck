@@ -15,7 +15,7 @@
       </div>
       <div class="crumb" id="crumb"></div>
       <div class="state" id="state">读取中…</div>
-      <button class="gear" id="gear" title="设置"><span>⚙</span><i>Y</i></button>
+      <button class="gear" id="gear" title="设置"><span>⚙</span><i>S</i></button>
     </header>
 
     <main class="shelf" id="shelf">
@@ -23,15 +23,15 @@
     </main>
 
     <footer class="hints">
-      <span><b>◀ ▶</b>选择</span>
-      <span><b>A</b>打开</span>
-      <span><b>B</b>返回</span>
-      <span><b>L1 / R1</b>快跳</span>
-      <span><b>SELECT</b>键盘</span>
+      <span><b>方向键</b>/悬停 选择</span>
+      <span><b>Enter</b>/单击 打开</span>
+      <span><b>Esc</b>/右键 返回</span>
+      <span><b>PgUp / PgDn</b>快跳</span>
+      <span><b>Tab</b>屏幕键盘</span>
       <span id="selHint" hidden></span>
-      <span><b>X</b>多选</span>
-      <span><b>Y</b>设置</span>
-      <span><b>START</b>刷新</span>
+      <span><b>Del</b>多选</span>
+      <span><b>S</b>设置</span>
+      <span><b>F5</b>刷新</span>
     </footer>
   </div>
 
@@ -40,7 +40,7 @@
     <div class="paper">
       <div class="rhead">
         <div class="rname" id="rName">文档</div>
-        <div class="rkeys"><span id="rPct">0%</span> <b>L1/R1</b>翻页 <b>B</b>关闭</div>
+        <div class="rkeys"><span id="rPct">0%</span> <b>滚轮</b>翻页（Shift 大页） <b>Esc</b>关闭</div>
       </div>
       <div class="rbody" id="rBody"></div>
     </div>
@@ -53,8 +53,8 @@
       <div class="rows" id="instRows"></div>
       <div class="tip" id="instTip">选择安装方式</div>
       <div class="acts">
-        <span><b>A</b>确认</span>
-        <span><b>B</b>取消</span>
+        <span data-act="A"><b>Enter</b>/单击 确认</span>
+        <span data-act="B"><b>Esc</b>取消</span>
       </div>
     </div>
   </div>
@@ -65,10 +65,10 @@
       <div class="h">设置<span>OpenList</span></div>
       <div class="rows" id="setRows"></div>
       <div class="acts">
-        <span><b>▲ ▼</b>选择</span>
-        <span><b>◀ ▶</b>调整</span>
-        <span><b>A</b>切换</span>
-        <span><b>B</b>关闭</span>
+        <span><b>↑ ↓</b>选择</span>
+        <span><b>← →</b>/单击 调整</span>
+        <span data-act="A"><b>Enter</b>切换</span>
+        <span data-act="B"><b>Esc</b>关闭</span>
       </div>
     </div>
   </div>
@@ -80,16 +80,16 @@
       <div class="sub2">设置一个管理员账号，之后自动登录</div>
       <div class="field" id="fUser">
         <span class="lbl">用户名</span>
-        <input id="inUser" readonly placeholder="点 A 唤出键盘" />
+        <input id="inUser" autocomplete="username" placeholder="直接输入用户名" />
       </div>
       <div class="field" id="fPass">
         <span class="lbl">密码</span>
-        <input id="inPass" readonly type="password" placeholder="至少 6 位" />
+        <input id="inPass" type="password" autocomplete="new-password" placeholder="至少 6 位" />
       </div>
-      <div class="tip" id="setupTip">用 ◀ ▶ ▲ ▼ 切换，SELECT 打字，A 创建</div>
+      <div class="tip" id="setupTip">直接打字输入，Enter 创建（Tab 可呼出屏幕键盘）</div>
       <div class="acts">
-        <span><b>A</b>创建</span>
-        <span><b>SELECT</b>键盘</span>
+        <span data-act="A"><b>Enter</b>创建</span>
+        <span data-act="SELECT"><b>Tab</b>屏幕键盘</span>
       </div>
     </div>
   </div>
@@ -101,13 +101,13 @@
       <img class="qr" id="qrImg" alt="二维码" />
       <div class="field" id="ckField" hidden>
         <span class="lbl" id="ckLabel">Cookie</span>
-        <input id="ckInput" readonly placeholder="点 SELECT 唤出键盘粘贴" />
+        <input id="ckInput" placeholder="直接输入或 Ctrl+V 粘贴" />
       </div>
       <div class="tip" id="qrTip">用手机 App 扫一扫，登录后自动返回</div>
       <div class="acts">
-        <span><b>B</b>取消</span>
-        <span><b>X</b>网页登录</span>
-        <span><b>A</b><span id="qrAct">重新获取</span></span>
+        <span data-act="B"><b>Esc</b>取消</span>
+        <span data-act="X"><b>W</b>/单击 网页登录</span>
+        <span data-act="A"><b>Enter</b><span id="qrAct">重新获取</span></span>
       </div>
     </div>
   </div>

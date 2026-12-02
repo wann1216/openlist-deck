@@ -8,7 +8,7 @@
     /                → ui 目录里的静态页面
     /api/list?path=  → 代持 token 调 OpenList 的 /api/fs/list，返回精简 JSON
     /api/dl?path=    → 代理 /d 下载流，交给 WebKit 的下载器落盘
-- GTK4 + WebKit 载入这个页面；手柄按键翻译成 window.__luInput(act)。
+- GTK3 + WebKit2 载入这个页面；键盘/鼠标在前端翻译成 window.__luInput(act)（键鼠版，2026-12-02）。
 """
 import base64
 import json
@@ -29,9 +29,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import gi
 
-gi.require_version("Gtk", "4.0")
-gi.require_version("WebKit", "6.0")
-from gi.repository import GLib, Gtk, WebKit  # noqa: E402
+gi.require_version("Gtk", "3.0")
+gi.require_version("WebKit2", "4.0")
+from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import WebKit2 as WebKit  # noqa: E402
 
 HOME = os.path.expanduser("~")
 LOG = os.path.join(HOME, ".local/state/openlist-app.log")
@@ -45,6 +46,7 @@ OL_PORT = 5244
 UI_PORT = 5250
 USER, PWD = "wann.", "a432108564"
 
+WCTX = None            # WebKit2 WebContext：main() 里在主循环前预建
 TOKEN = {"v": ""}
 APP = {"v": None}
 PENDING_LOGIN = {"kind": "", "spec": ""}
@@ -1252,11 +1254,11 @@ def open_baidu_oauth(cid, sec):
     tip = Gtk.Label(label="登录并同意授权后，页面会显示授权码，程序会自动读取")
     tip.set_hexpand(True); tip.set_xalign(0)
     cancel = Gtk.Button(label="取消")
-    bar.append(tip); bar.append(cancel)
-    wv = WebKit.WebView(network_session=app.ns) if getattr(app, "ns", None) else WebKit.WebView()
+    bar.pack_start(tip, True, True, 0); bar.pack_start(cancel, False, False, 0)
+    wv = WebKit.WebView(web_context=WCTX) if WCTX else WebKit.WebView()
     wv.set_hexpand(True); wv.set_vexpand(True)
-    box.append(bar); box.append(wv)
-    win.set_child(box); win.present()
+    box.pack_start(bar, False, False, 0); box.pack_start(wv, True, True, 0)
+    win.add(box); win.show_all()
     wv.load_uri(baidu_oauth_url(cid))
 
     state = {"done": False}
@@ -1267,7 +1269,7 @@ def open_baidu_oauth(cid, sec):
 
         def got(_wv, res, _d):
             try:
-                js = wv.evaluate_javascript_finish(res)
+                js = wv.run_javascript_finish(res)
                 text = js.to_string() if js else ""
             except Exception:  # noqa: BLE001
                 return
@@ -1293,8 +1295,7 @@ def open_baidu_oauth(cid, sec):
             else:
                 app.back_to_disk("/", "百度已授权，但列目录失败：%s" % (v.get("error") or "")[:60])
 
-        wv.evaluate_javascript("document.body ? document.body.innerText : ''",
-                               -1, None, None, None, got, None)
+        wv.run_javascript("document.body ? document.body.innerText : ''", None, got, None)
         return True
 
     GLib.timeout_add(2000, scan)
@@ -1323,19 +1324,19 @@ def open_web_login(kind):
     tip.set_xalign(0)
     cancel = Gtk.Button(label="取消")
     redo = Gtk.Button(label="重新检测")
-    bar.append(tip); bar.append(redo); bar.append(cancel)
+    bar.pack_start(tip, True, True, 0); bar.pack_start(redo, False, False, 0); bar.pack_start(cancel, False, False, 0)
 
-    wv = WebKit.WebView()
+    wv = WebKit.WebView(web_context=WCTX) if WCTX else WebKit.WebView()
     wv.set_hexpand(True); wv.set_vexpand(True)
-    box.append(bar); box.append(wv)
-    win.set_child(box)
-    win.present()
+    box.pack_start(bar, False, False, 0); box.pack_start(wv, True, True, 0)
+    win.add(box)
+    win.show_all()
 
-    # WebKit 6.0：cookie 管理器挂在 NetworkSession 上，不在 WebContext
+    # WebKit2：cookie 管理器挂在 WebContext 上
     try:
-        cm = wv.get_network_session().get_cookie_manager()
+        cm = wv.get_context().get_cookie_manager()
     except Exception:  # noqa: BLE001
-        cm = WebKit.NetworkSession.get_default().get_cookie_manager()
+        cm = WebKit.WebContext.get_default().get_cookie_manager()
     state = {"busy": False, "done": False, "timer": 0}
 
     def stop():
@@ -1510,35 +1511,35 @@ class App(Gtk.Application):
         # 持久化 cookie：登录一次，重启后仍是登录态（不用再扫）
         base = os.path.join(HOME, ".local/share/openlist-app/webkit")
         os.makedirs(base, exist_ok=True)
-        try:
-            self.ns = WebKit.NetworkSession(data_directory=base,
-                                            cache_directory=os.path.join(base, "cache"))
-            log("[ui] WebKit 会话持久化:", base)
-        except Exception as exc:  # noqa: BLE001
-            log("[ui] 持久化会话不可用，用默认会话:", exc)
-            self.ns = None
-        self.wv = WebKit.WebView(network_session=self.ns) if self.ns else WebKit.WebView()
-        win.set_child(self.wv)
-        win.present()
+        # WebContext 必须在主循环启动前建好（main() 里预建 WCTX），这里只挂载
+        self.wv = WebKit.WebView(web_context=WCTX) if WCTX else WebKit.WebView()
+        self.wctx = WCTX
+        win.add(self.wv)
+        win.show_all()
 
         os.makedirs(DL_DIR, exist_ok=True)
         self.server = ensure_server()
         threading.Thread(target=serve_ui, daemon=True).start()
 
         try:
-            ctx = self.wv.get_context()
-            if hasattr(ctx, "get_download_manager"):
-                ctx.get_download_manager().connect("download-started", self.on_download)
+            self.wv.connect("download-started", self.on_download)
         except Exception as exc:  # noqa: BLE001
             log("[dl] 挂下载回调失败:", exc)
 
         self.wv.load_uri("http://127.0.0.1:%d/" % UI_PORT)
         self.wv.connect("load-changed", self.on_load)
-        Pad(self).start()
+        # 键鼠版（2026-12-02）：不再启动手柄线程，输入由前端 keydown/click 处理
+        # Pad(self).start()
         GLib.timeout_add(500, self._poll_login)
 
     def on_download(self, _mgr, download):
-        dest = os.path.join(DL_DIR, download.get_destination() or "download.bin")
+        name = download.get_destination()
+        if not name:
+            try:
+                name = download.get_suggested_filename()
+            except Exception:  # noqa: BLE001
+                name = None
+        dest = os.path.join(DL_DIR, name or "download.bin")
         download.set_destination(dest)
         download.connect("finished", lambda d: log("[dl] 完成", d.get_destination()))
         log("[dl] 开始下载 →", dest)
@@ -1574,7 +1575,7 @@ class App(Gtk.Application):
             "window.toast && window.toast(%s)" % json.dumps(msg, ensure_ascii=False)) or False)
 
     def send_js(self, code):
-        self.wv.evaluate_javascript(code, -1, None, None, None, None, None)
+        self.wv.run_javascript(code, None, None, None)
         return False
 
     def on_load(self, wv, ev):
@@ -1582,12 +1583,24 @@ class App(Gtk.Application):
             log("[ui] 界面已加载")
 
     def send(self, act):
-        self.wv.evaluate_javascript("window.__luInput && window.__luInput(%s)" % json.dumps(act),
-                                    -1, None, None, None, None, None)
+        self.wv.run_javascript("window.__luInput && window.__luInput(%s)" % json.dumps(act),
+                               None, None, None)
         return False
 
 
 def main():
+    # WebKit2 约束：WebContext 必须在 GLib 主循环启动前创建，否则直接 abort（本机实测 core）
+    global WCTX
+    try:
+        WCTX = WebKit.WebContext()
+        base = os.path.join(HOME, ".local/share/openlist-app/webkit")
+        os.makedirs(base, exist_ok=True)
+        WCTX.get_cookie_manager().set_persistent_storage(
+            os.path.join(base, "cookies"), WebKit.CookiePersistentStorage.TEXT)
+        log("[ui] cookie 持久化:", base)
+    except Exception as exc:  # noqa: BLE001
+        log("[ui] WebContext 预建失败，回退默认:", exc)
+        WCTX = None
     app = App()
     try:
         return app.run(sys.argv)

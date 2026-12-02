@@ -1,5 +1,5 @@
 // OpenList 掌机版前端（Switch 式横向图标）。
-// 数据来自本地桥接服务（app.py），手柄事件由外壳调用 window.__luInput(act)。
+// 数据来自本地桥接服务（app.py）；键盘/鼠标在本文件底部翻译成 window.__luInput(act)。
 
 const $ = (id) => document.getElementById(id);
 const shelf = $('shelf');
@@ -98,6 +98,11 @@ function renderSettings() {
     el.className = 'srow' + (i === setFocus ? ' focus' : '');
     el.innerHTML = `<div class="k">${r.k}</div><div class="v">${r.v}</div>` +
       (r.act ? '<div class="chev">›</div>' : '');
+    el.addEventListener('mouseenter', () => {
+      if (setFocus !== i) { setFocus = i; setRowsEl.querySelectorAll('.srow').forEach((x, j) => x.classList.toggle('focus', j === i)); }
+    });
+    el.addEventListener('click', () => { setFocus = i; renderSettings(); if (r.act) adjustSetting(1); });
+    el.addEventListener('contextmenu', (e) => { e.preventDefault(); window.__luInput && window.__luInput('B'); });
     setRowsEl.appendChild(el);
   });
 }
@@ -249,6 +254,9 @@ function render(keepFocus) {
       `${picked ? '<div class="tick">✓</div>' : ''}</div>
        <div class="cap">${it.name}${it.isDir ? '' : ' · ' + fmtSize(it.size)}</div>`;
     t.dataset.idx = i;
+    t.addEventListener('mouseenter', () => { if (focus !== i) { focus = i; paint(); } });
+    t.addEventListener('click', () => { focus = i; paint(); enter(); });
+    t.addEventListener('contextmenu', (e) => { e.preventDefault(); window.__luInput && window.__luInput('B'); });
     track.appendChild(t);
   });
   focus = Math.min(prev, items.length - 1);
@@ -385,6 +393,10 @@ function paintInstall() {
   INST_KINDS.forEach((r, i) => {
     const el = document.createElement('div');
     el.className = 'srow' + (i === instFocus ? ' focus' : '');
+    el.addEventListener('mouseenter', () => {
+      if (instFocus !== i) { instFocus = i; document.querySelectorAll('#instRows .srow').forEach((x, j) => x.classList.toggle('focus', j === i)); }
+    });
+    el.addEventListener('click', () => { instFocus = i; paintInstall(); });
     el.innerHTML = `<div class="k">${r.k}</div><div class="v desc">${r.d}</div>`;
     instRowsEl.appendChild(el);
   });
@@ -485,7 +497,7 @@ function openQuarkLogin() {
   document.getElementById('ckLabel').textContent = 'Cookie';
   document.getElementById('qrAct').textContent = '保存';
   document.getElementById('ckInput').value = '';
-  qrTip.textContent = '按 X 在应用内登录（手机号+验证码），或按 SELECT 粘贴 cookie';
+  qrTip.textContent = '点下方「网页登录」用手机号+验证码登录，或直接在输入框粘贴 cookie';
   loginEl.hidden = false;
   qrImg.src = '';
 }
@@ -500,8 +512,8 @@ function openBaiduInfo() {
   document.getElementById('ckInput').value = '';
   document.getElementById('qrAct').textContent = '保存凭据';
   qrTip.textContent =
-    '第一步：按 SELECT 填 client_id,client_secret；第二步：按 X 走开放平台授权（页面里登录即可）。' +
-    '已有 refresh_token 时可直接填 client_id,client_secret,refresh_token 后按 A。';
+    '第一步：在输入框填 client_id,client_secret；第二步：点「网页登录」走开放平台授权（页面里登录即可）。' +
+    '已有 refresh_token 时可直接填 client_id,client_secret,refresh_token 后点「保存凭据」。';
   loginEl.hidden = false;
 }
 
@@ -529,7 +541,7 @@ async function webLogin(kind) {
 
 async function saveBaiduCreds() {
   const spec = document.getElementById('ckInput').value.trim();
-  if (!spec) { qrTip.textContent = '先按 SELECT 输入 client_id,client_secret'; return; }
+  if (!spec) { qrTip.textContent = '先在输入框填 client_id,client_secret'; return; }
   qrTip.textContent = '保存并验证中…';
   try {
     const d = await (await fetch('/api/login?kind=baidu&spec=' + encodeURIComponent(spec))).json();
@@ -547,7 +559,7 @@ async function saveBaiduCreds() {
 
 async function saveQuarkCookie() {
   const ck = document.getElementById('ckInput').value.trim();
-  if (!ck) { qrTip.textContent = '先按 SELECT 输入 cookie'; return; }
+  if (!ck) { qrTip.textContent = '先在输入框粘贴 cookie'; return; }
   qrTip.textContent = '保存并验证中…';
   try {
     const d = await (await fetch('/api/login?kind=quark&cookie=' + encodeURIComponent(ck))).json();
@@ -634,6 +646,7 @@ function kbRender() {
       const on = r === kbRow && c === Math.min(kbCol, row.length - 1);
       b.className = 'key' + (k.length > 1 ? ' wide' : '') + (on ? ' focus' : '');
       b.textContent = kbShift && k.length === 1 ? k.toUpperCase() : k;
+      b.addEventListener('click', () => { kbRow = r; kbCol = c; kbRender(); window.__luInput && window.__luInput('A'); });
       line.appendChild(b);
     });
     kbEl.appendChild(line);
@@ -772,5 +785,35 @@ window.__luInput = function (act) {
   else if (act === 'START') { toast('已刷新'); load(path, true); }
   else if (act === 'Y') openSettings();
 };
+
+/* ---- 阅读器滚轮 ---- */
+document.getElementById('reader').addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const act = e.shiftKey ? (e.deltaY > 0 ? 'RB' : 'LB') : (e.deltaY > 0 ? 'DOWN' : 'UP');
+  window.__luInput && window.__luInput(act);
+}, { passive: false });
+
+/* ---- 键盘映射（键鼠版）：方向键/Enter/Esc… → act；输入框聚焦时直通 ---- */
+const KEY2ACT = {
+  ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
+  Enter: 'A', NumpadEnter: 'A', Escape: 'B', Backspace: 'B', Delete: 'X',
+  PageUp: 'LB', PageDown: 'RB', F5: 'START', Tab: 'SELECT',
+  s: 'Y', S: 'Y', ' ': 'A'
+};
+document.addEventListener('keydown', (e) => {
+  const el = document.activeElement;
+  const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || !!el.isContentEditable);
+  if (typing && e.key !== 'Escape') return;   // 正在输入：打字/Tab/方向键全部直通
+  const act = KEY2ACT[e.key];
+  if (!act) return;
+  e.preventDefault();
+  window.__luInput && window.__luInput(act);
+});
+
+/* ---- 弹窗底部动作（data-act）：鼠标可点 ---- */
+document.querySelectorAll('.acts span[data-act]').forEach((s) => {
+  s.style.cursor = 'pointer';
+  s.addEventListener('click', () => window.__luInput && window.__luInput(s.dataset.act));
+});
 
 pullSettings().then(() => { load('/'); checkInit(); });
