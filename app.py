@@ -1496,6 +1496,34 @@ class Pad(threading.Thread):
                     self.held[act] = (pressed, now)
 
 
+def attach_titlebar(win, title):
+    """自绘标题栏：最小化/最大化/关闭。不依赖窗口管理器装饰（部分桌面环境不给画）。"""
+    bar = Gtk.HeaderBar()
+    bar.set_show_close_button(False)
+    bar.set_title(title)
+    btn_min = Gtk.Button(label="\u2014")      # 最小化
+    btn_max = Gtk.Button(label="\u25a1")      # 最大化/还原
+    btn_close = Gtk.Button(label="\u2715")    # 关闭
+    for b in (btn_min, btn_max, btn_close):
+        b.set_relief(Gtk.ReliefStyle.NONE)
+        b.set_can_focus(False)
+
+    def _toggle_max(_b):
+        if win.is_maximized():
+            win.unmaximize()
+        else:
+            win.maximize()
+
+    btn_min.connect("clicked", lambda _b: win.iconify())
+    btn_max.connect("clicked", _toggle_max)
+    btn_close.connect("clicked", lambda _b: win.close())
+    bar.pack_end(btn_close)
+    bar.pack_end(btn_max)
+    bar.pack_end(btn_min)
+    win.set_titlebar(bar)
+    return bar
+
+
 class App(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="cn.levelup.openlist")
@@ -1514,6 +1542,7 @@ class App(Gtk.Application):
             w, h = 1280, 800
         win.set_default_size(w, h)
         win.set_title("OpenList")
+        attach_titlebar(win, "OpenList")   # 顶栏：最小化/最大化/关闭
 
         self.window = win
         APP["v"] = self
