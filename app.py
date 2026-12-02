@@ -1502,8 +1502,17 @@ class App(Gtk.Application):
 
     def do_activate(self):
         win = Gtk.ApplicationWindow(application=self)
-        win.set_default_size(1920, 1080)
-        win.fullscreen()
+        # 桌面版（2026-12-02）：不再全屏（会盖住任务栏），取屏幕工作区的 90% 窗口化显示
+        try:
+            from gi.repository import Gdk
+            disp = Gdk.Display.get_default()
+            mon = disp.get_primary_monitor() or disp.get_monitor(0)
+            geo = mon.get_workarea()
+            w = max(1024, int(geo.width * 0.9))
+            h = max(680, int(geo.height * 0.9))
+        except Exception:  # noqa: BLE001
+            w, h = 1280, 800
+        win.set_default_size(w, h)
         win.set_title("OpenList")
 
         self.window = win
