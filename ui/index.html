@@ -30,8 +30,8 @@
       <span><b>SELECT</b>键盘</span>
       <span id="selHint" hidden></span>
       <span><b>X</b>多选</span>
-      <span><b>Y</b>设置</span>
-      <span><b>START</b>刷新</span>
+      <span><b>Y</b>下载</span>
+      <span><b>START</b>设置</span>
     </footer>
   </div>
 
@@ -60,6 +60,29 @@
   </div>
 
   <!-- 设置页 -->
+  <div id="player" hidden>
+    <video id="pVideo" playsinline preload="metadata"></video>
+    <div class="p-ui">
+      <div class="p-title" id="pTitle"></div>
+      <div class="p-bar"><i id="pFill"></i></div>
+      <div class="p-time"><span id="pCur">00:00</span><span id="pDur">00:00</span></div>
+      <div class="p-keys">
+        <span><b>A</b><span id="pPlay">播放</span></span><span><b>◀▶</b>±10秒</span>
+        <span><b>L1/R1</b>±60秒</span><span><b>▲▼</b>音量</span><span><b>B</b>退出</span>
+      </div>
+    </div>
+  </div>
+  <div id="dlPage" hidden>
+    <div class="dl-top">
+      <div class="crumb"><i class="dot"></i> OpenList <b>/ 下载管理</b></div>
+      <div class="dl-count" id="dlCount"></div>
+    </div>
+    <div class="dl-rows" id="dlRows"></div>
+    <div class="dl-foot">
+      <span><b>▲▼</b>选择</span><span><b>A</b>打开/安装</span><span><b>X</b>暂停/继续</span>
+      <span><b>Y</b>删除</span><span><b>SELECT</b>清空列表</span><span><b>B</b>返回</span>
+    </div>
+  </div>
   <div class="login" id="settings" hidden>
     <div class="card wide">
       <div class="h">设置<span>OpenList</span></div>
