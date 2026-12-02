@@ -1518,11 +1518,17 @@ class App(Gtk.Application):
         win.show_all()
 
         os.makedirs(DL_DIR, exist_ok=True)
-        self.server = ensure_server()
+        # 后端缺失/启动失败绝不能让 UI 白屏：捕获异常，界面照常加载（checkInit 会给出提示）
+        try:
+            self.server = ensure_server()
+        except Exception as exc:  # noqa: BLE001
+            log("[boot] openlist 后端启动失败，界面继续加载:", exc)
+            self.server = None
         threading.Thread(target=serve_ui, daemon=True).start()
 
         try:
-            self.wv.connect("download-started", self.on_download)
+            # WebKit2 的 download-started 信号挂在 WebContext 上（挂 WebView 会报 unknown signal）
+            self.wv.get_context().connect("download-started", self.on_download)
         except Exception as exc:  # noqa: BLE001
             log("[dl] 挂下载回调失败:", exc)
 
