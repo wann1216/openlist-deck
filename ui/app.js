@@ -10,6 +10,7 @@ const kbEl = $('kb');
 const loginEl = $('login');
 const setupEl = $('setup');
 const settingsEl = $('settings');
+const dlEl = $('dlPage');
 const instEl = $('install');
 const instRowsEl = $('instRows');
 const instName = $('instName');
@@ -80,6 +81,8 @@ function setRows() {
     { k: '图标大小', v: cfg.tile, act: 'tile' },
     { k: '排序方式', v: cfg.sort, act: 'sort' },
     { k: '隐藏文件', v: cfg.hideDots ? '开' : '关', act: 'hideDots' },
+    { k: '下载管理', v: dlItems.length ? (dlItems.length + ' 项') : '无任务', act: 'dl' },
+    { k: '刷新列表', v: 'START', act: 'refresh' },
     { k: '下载目录', v: '~/Downloads', act: '' },
     { k: '当前账号', v: window.__user || 'wann.', act: '' },
     { k: 'OpenList 版本', v: 'v4.2.10', act: '' },
@@ -124,6 +127,146 @@ async function pushSettings(patch) {
   } catch (e) { /* 忽略 */ }
 }
 
+
+// ── 视频播放器（全屏，纯按键） ──
+let pOpen = false, pVol = 1, pHideTimer = 0;
+
+function fmtTime(sec) {
+  if (!isFinite(sec) || sec < 0) sec = 0;
+  const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+  return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+}
+
+function openPlayer(src, title) {
+  const p = document.getElementById('player');
+  const v = document.getElementById('pVideo');
+  pOpen = true;
+  document.getElementById('pTitle').textContent = title || '';
+  v.src = src;
+  v.volume = pVol;
+  p.hidden = false;
+  v.play().catch(() => {});
+  document.getElementById('pPlay').textContent = '暂停';
+  v.ontimeupdate = () => {
+    const pct = v.duration ? (v.currentTime / v.duration * 100) : 0;
+    document.getElementById('pFill').style.width = pct + '%';
+    document.getElementById('pCur').textContent = fmtTime(v.currentTime);
+  };
+  v.onloadedmetadata = () => { document.getElementById('pDur').textContent = fmtTime(v.duration); };
+  v.onended = () => { document.getElementById('pPlay').textContent = '重播'; };
+  pShowUi();
+}
+
+function closePlayer() {
+  const p = document.getElementById('player');
+  const v = document.getElementById('pVideo');
+  pOpen = false;
+  v.pause();
+  v.removeAttribute('src');
+  v.load();
+  p.hidden = true;
+}
+
+// 纯按键设备没有鼠标移动，自动隐藏会让用户找不到进度条：常驻显示。
+function pShowUi() {
+  const ui = document.querySelector('.p-ui');
+  if (ui) ui.classList.remove('hide');
+}
+
+function playerKey(act) {
+  const v = document.getElementById('pVideo');
+  pShowUi();
+  if (act === 'A') {
+    if (v.paused) { v.play(); document.getElementById('pPlay').textContent = '暂停'; }
+    else { v.pause(); document.getElementById('pPlay').textContent = '播放'; }
+  } else if (act === 'LEFT') { v.currentTime = Math.max(0, v.currentTime - 10); }
+  else if (act === 'RIGHT') { v.currentTime = Math.min(v.duration || 0, v.currentTime + 10); }
+  else if (act === 'LB') { v.currentTime = Math.max(0, v.currentTime - 60); }
+  else if (act === 'RB') { v.currentTime = Math.min(v.duration || 0, v.currentTime + 60); }
+  else if (act === 'UP') { pVol = Math.min(1, pVol + 0.1); v.volume = pVol; }
+  else if (act === 'DOWN') { pVol = Math.max(0, pVol - 0.1); v.volume = pVol; }
+  else if (act === 'B' || act === 'START') { closePlayer(); }
+  return true;
+}
+
+function isVideo(name) { return /\.(mp4|mkv|webm|mov|avi|ts|m4v|flv|mp3|m4a|flac|wav|ogg)$/i.test(name); }
+
+// ── 下载管理 ──
+let dlOpen = false, dlFocus = 0, dlItems = [], dlTimer = 0;
+
+async function openDl() {
+  dlOpen = true; dlFocus = 0;
+  dlEl.hidden = false;
+  await pullDl();
+  renderDl();
+  if (dlTimer) clearInterval(dlTimer);
+  dlTimer = setInterval(async () => {
+    if (!dlOpen) { clearInterval(dlTimer); dlTimer = 0; return; }
+    await pullDl(); renderDl();
+  }, 1000);
+}
+
+function closeDl() {
+  dlOpen = false; dlEl.hidden = true;
+  if (dlTimer) { clearInterval(dlTimer); dlTimer = 0; }
+  renderSettings();
+}
+
+async function pullDl() {
+  try {
+    const d = await (await fetch('/api/dl/list')).json();
+    dlItems = d.items || [];
+  } catch (e) { /* 忽略 */ }
+}
+
+function fmtSize(n) {
+  if (!n) return '0 B';
+  const u = ['B', 'KB', 'MB', 'GB'];
+  let i = 0; let v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return v.toFixed(v >= 100 || i === 0 ? 0 : 1) + ' ' + u[i];
+}
+
+function renderDl() {
+  const box = document.getElementById('dlRows');
+  if (!box) return;
+  if (dlFocus > dlItems.length - 1) dlFocus = Math.max(0, dlItems.length - 1);
+  document.getElementById('dlCount').textContent =
+    dlItems.length ? dlItems.filter(t => t.state === 'run').length + ' 个进行中' : '';
+  box.innerHTML = '';
+  if (!dlItems.length) {
+    box.innerHTML = '<div class="dl-item"><div class="dl-name">还没有下载任务' +
+      '<span class="dl-meta">0 个进行中</span></div>' +
+      '<div class="dl-sub">在文件上按 A 选择「下载」即可加入队列，这里能看到进度、速度，可暂停/继续</div></div>';
+    return;
+  }
+  dlItems.forEach((t, i) => {
+    const pct = t.total ? Math.min(100, Math.round(t.done / t.total * 100)) : 0;
+    const stateTxt = { run: '下载中', pause: '正在暂停', paused: '已暂停',
+                       done: '已完成', error: '出错', canceled: '已取消' }[t.state] || t.state;
+    const el = document.createElement('div');
+    el.className = 'dl-item' + (i === dlFocus ? ' focus' : '');
+    el.innerHTML =
+      '<div class="dl-name"><span>' + t.name + '</span>' +
+      '<span class="dl-meta">' + stateTxt + (t.state === 'run'
+        ? ' · ' + fmtSize(t.speed) + '/s' : '') + '</span></div>' +
+      '<div class="dl-bar"><i style="width:' + pct + '%"></i></div>' +
+      '<div class="dl-sub">' +
+      fmtSize(t.done) + ' / ' + (t.total ? fmtSize(t.total) : '?') +
+      (t.total ? ' · ' + pct + '%' : '') + (t.error ? ' · ' + t.error : '') + '</div>';
+    box.appendChild(el);
+  });
+}
+
+async function dlAct(doWhat) {
+  const t = dlItems[dlFocus];
+  if (!t) return;
+  try {
+    await fetch('/api/dl/action?id=' + t.id + '&do=' + doWhat);
+    await pullDl(); renderDl();
+  } catch (e) { toast('操作失败'); }
+}
+
 function openSettings() {
   setOpen = true; setFocus = 0;
   settingsEl.hidden = false;
@@ -146,6 +289,9 @@ function adjustSetting(dir) {
     let i = keys.indexOf(cfg.tile);
     i = Math.min(keys.length - 1, Math.max(0, i + dir)) ;
     pushSettings({ tile: keys[i] });
+  } else if (act === 'refresh') {
+    toast('已刷新');
+    load(path, true);
   } else if (act === 'sort') {
     let i = SORTS.indexOf(cfg.sort);
     i = (i + dir + SORTS.length) % SORTS.length;
@@ -265,10 +411,44 @@ function cols() {
   return Math.max(1, n);
 }
 
-function paint() {
+// 底部留白：让最后一行也能滚到"贴顶"，否则翻到末尾时上方会露出半行
+function syncTrackPad() {
   const tiles = track.querySelectorAll('.tile');
+  if (!tiles.length) { track.style.paddingBottom = ''; return; }
+  const rowH = rowPitchPx(tiles);
+  const vh = shelf.clientHeight;
+  const pad = rowH > 0 ? Math.max(0, vh - rowH) : 0;
+  track.style.paddingBottom = pad + 'px';
+}
+
+function rowPitchPx(tiles) {
+  const c = cols();
+  if (tiles.length > c) {
+    const d = tiles[c].offsetTop - tiles[0].offsetTop;
+    if (d > 1) return d;
+  }
+  return tiles.length ? tiles[0].offsetHeight : 0;
+}
+
+function paint(snapRow) {
+  const tiles = track.querySelectorAll('.tile');
+  syncTrackPad();
   tiles.forEach((t, i) => t.classList.toggle('focus', i === focus));
   const cur = tiles[focus];
+  if (cur && snapRow) {
+    // 翻页/上下移动时**按整行对齐**：让视口顶端永远落在某一行开头，
+    // 边缘就不会出现"被切一半的卡片"——用户看到的"分页处横线"。
+    const rowH = rowPitchPx(tiles);
+    if (rowH > 0) {
+      const row = Math.floor(focus / cols());
+      // 精确对齐到行首（不要 -6 之类的偏移，否则上一行的标题会露一条）
+      const target = Math.max(0, Math.min(row * rowH,
+        shelf.scrollHeight - shelf.clientHeight));
+      shelf.scrollTo({ top: target, behavior: 'smooth' });
+    }
+    stateEl.textContent = `${focus + 1} / ${items.length}`;
+    return;
+  }
   if (cur) {
     const top = cur.offsetTop;
     const bottom = top + cur.offsetHeight;
@@ -428,20 +608,25 @@ async function doInstall() {
   }
 }
 
-function download(p) {
-  toast('开始下载');
-  const a = document.createElement('a');
-  a.href = '/api/dl?path=' + encodeURIComponent(p);
-  a.download = p.split('/').pop();
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+async function download(p) {
+  try {
+    const d = await (await fetch('/api/dl/start?path=' + encodeURIComponent(p))).json();
+    if (!d.ok) throw new Error(d.error);
+    toast('已加入下载队列');
+    await pullDl();
+  } catch (e) {
+    toast('下载失败: ' + (e.message || e));
+  }
 }
 
 function enter() {
   if (sel.size) { installSel(); return; }
   const it = items[focus];
   if (!it) return;
+  if (!it.isDir && isVideo(it.name)) {
+    openPlayer('/api/media?path=' + encodeURIComponent(d_path() + '/' + it.name), it.name);
+    return;
+  }
   if (zipMode) {
     if (it.isDir) {
       loadZip((zipMode.inner ? zipMode.inner + '/' : '') + it.name);
@@ -696,6 +881,16 @@ async function doCreate() {
 
 gearBtn.addEventListener('click', () => (setOpen ? closeSettings() : openSettings()));
 
+// 纯按键设备：屏蔽鼠标点击（指针已隐藏），避免误触
+['mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu'].forEach(function (ev) {
+  window.addEventListener(ev, function (e) {
+    if (ev === 'contextmenu') e.preventDefault();
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+    e.stopPropagation();
+  }, true);
+});
+
 window.__luInput = function (act) {
   if (readerOpen) {
     if (act === 'UP') readerScroll(-1, false);
@@ -712,12 +907,43 @@ window.__luInput = function (act) {
     else if (act === 'B') closeInstall();
     return;
   }
+  if (pOpen) { playerKey(act); return; }
+  if (dlOpen) {
+    if (act === 'UP') { dlFocus = Math.max(0, dlFocus - 1); renderDl(); }
+    else if (act === 'DOWN') { dlFocus = Math.min(dlItems.length - 1, dlFocus + 1); renderDl(); }
+    else if (act === 'A') {
+      const t = dlItems[dlFocus];
+      if (!t) return;
+      if (t.state === 'done' && isVideo(t.name)) {
+        closeDl();
+        openPlayer('/api/media?local=1&path=' + encodeURIComponent(t.name), t.name);
+        return;
+      }
+      if (t.state === 'done' && /\.(apk|deb|rpm)$/i.test(t.name)) dlAct('install');
+      else dlAct('open');
+    }
+    else if (act === 'X') {
+      const t = dlItems[dlFocus];
+      if (t) dlAct(t.state === 'run' ? 'pause' : 'resume');
+    }
+    else if (act === 'Y') {
+      const t = dlItems[dlFocus];
+      if (t) { dlAct('delete'); toast('已删除 ' + t.name); }
+    }
+    else if (act === 'SELECT') dlAct('clear');
+    else if (act === 'B' || act === 'START') closeDl();
+    return;
+  }
   if (setOpen) {
     if (act === 'UP') { setFocus = (setFocus + setRows().length - 1) % setRows().length; renderSettings(); }
     else if (act === 'DOWN') { setFocus = (setFocus + 1) % setRows().length; renderSettings(); }
     else if (act === 'LEFT') adjustSetting(-1);
     else if (act === 'RIGHT') adjustSetting(1);
-    else if (act === 'A') adjustSetting(1);
+    else if (act === 'A') {
+      const row = setRows()[setFocus];
+      if (row && row.act === 'dl') { closeSettings(); openDl(); return; }
+      adjustSetting(1);
+    }
     else if (act === 'B' || act === 'Y') closeSettings();
     else if (act === 'START') { load(path, true); }
     return;
@@ -761,16 +987,22 @@ window.__luInput = function (act) {
   const c = cols();
   if (act === 'LEFT') { if (focus > 0) { focus--; paint(); } }
   else if (act === 'RIGHT') { if (focus < items.length - 1) { focus++; paint(); } }
-  else if (act === 'UP') { focus = Math.max(0, focus - c); paint(); }
-  else if (act === 'DOWN') { focus = Math.min(items.length - 1, focus + c); paint(); }
-  else if (act === 'LB') { focus = Math.max(0, focus - 12); paint(); }
-  else if (act === 'RB') { focus = Math.min(items.length - 1, focus + 12); paint(); }
+  else if (act === 'UP') { focus = Math.max(0, focus - c); paint(true); }
+  else if (act === 'DOWN') { focus = Math.min(items.length - 1, focus + c); paint(true); }
+  else if (act === 'LB') { focus = Math.max(0, focus - 12); paint(true); }
+  else if (act === 'RB') { focus = Math.min(items.length - 1, focus + 12); paint(true); }
   else if (act === 'X') toggleSel();
   else if (act === 'A') enter();
   else if (act === 'B') { if (sel.size) { sel.clear(); paintSel(); render(true); } else up(); }
   else if (act === 'SELECT') { kbOpen = !kbOpen; if (kbOpen) kbRender(); else kbEl.hidden = true; }
-  else if (act === 'START') { toast('已刷新'); load(path, true); }
-  else if (act === 'Y') openSettings();
+  else if (act === 'START') openSettings();
+  else if (act === 'Y') {
+    // Y = 下载（和 A 的"打开"分开）：选中的是文件就入队，是目录就提示
+    const it2 = items[focus];
+    if (!it2) return;
+    if (it2.isDir) { toast('这是文件夹，按 A 进入'); return; }
+    download(d_path() + '/' + it2.name);
+  }
 };
 
 pullSettings().then(() => { load('/'); checkInit(); });
