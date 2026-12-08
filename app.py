@@ -1256,6 +1256,16 @@ def open_baidu_oauth(cid, sec):
     cancel = Gtk.Button(label="取消")
     bar.pack_start(tip, True, True, 0); bar.pack_start(cancel, False, False, 0)
     wv = WebKit.WebView(web_context=WCTX) if WCTX else WebKit.WebView()
+    # CHROME-UA：夸克的 cookie 必须由 Chrome 签发（官方文档明确写了：
+    # 用 Firefox 等其它浏览器拿到的 cookie 会一直停留在"访客"，
+    # 表现为登录成功但列目录报 query fail [61004]）。
+    # WebKitGTK 默认 UA 被夸克判成非 Chrome，所以这里强制桌面 Chrome UA。
+    try:
+        wv.get_settings().set_user_agent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+    except Exception as exc:  # noqa: BLE001
+        log("[login] 设置 UA 失败:", exc)
     wv.set_hexpand(True); wv.set_vexpand(True)
     box.pack_start(bar, False, False, 0); box.pack_start(wv, True, True, 0)
     win.add(box); win.show_all()
