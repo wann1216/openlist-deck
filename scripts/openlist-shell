@@ -64,11 +64,31 @@ def main():
         if ev == WebKit.LoadEvent.FINISHED:
             ol.log("[ui] 界面已加载")
 
+    # app.py 的 open_web_login() 需要从这里拿主窗口（APP["v"].window），
+    # 不注册的话点网盘只会弹"已打开登录窗口"的提示，窗口实际不会出现。
+    class _ShellRef:
+        pass
+    _ref = _ShellRef()
+    _ref.window = win
+    ol.APP["v"] = _ref
+
     wv.connect("load-changed", on_load)
     wv.connect("load-failed", lambda w, e, u, err: (ol.log("[ui] 加载失败:", u, err), False)[1])
     win.connect("destroy", Gtk.main_quit)
     win.show_all()
     wv.load_uri("http://127.0.0.1:%d/" % ol.UI_PORT)
+
+    # 桥接服务收到"打开登录窗口"只是往 PENDING_LOGIN 里塞个标记，
+    # 真正开窗由 GTK 主线程的定时器取走（原 app.py 里是 App._poll_login）。
+    def _poll_login():
+        try:
+            ol.App._poll_login(None)
+        except Exception as exc:  # noqa: BLE001
+            ol.log("[login] 轮询异常:", exc)
+        return True
+
+    from gi.repository import GLib
+    GLib.timeout_add(500, _poll_login)
 
     Gtk.main()
     try:

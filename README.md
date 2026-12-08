@@ -177,3 +177,13 @@ docs/               截图
 ## 许可
 
 MIT
+
+### 外壳要记得接的两处钩子
+
+`app.py` 里有两处依赖 `App` 实例的状态，换成独立窗口层后必须补上，否则"点网盘没反应"：
+
+| 位置 | 作用 | 不接的后果 |
+| --- | --- | --- |
+| `APP["v"].window` | `open_web_login()` 拿主窗口做 transient parent | 直接 `return False`，前端已弹出"已打开登录窗口"的提示，但窗口不会出现 |
+| `GLib.timeout_add(500, App._poll_login)` | 消费 `PENDING_LOGIN` 标记 | 桥接服务收到"打开登录窗口"只是塞标记，没人取走，同样不开窗 |
+
