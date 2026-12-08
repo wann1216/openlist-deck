@@ -187,3 +187,36 @@ MIT
 | `APP["v"].window` | `open_web_login()` 拿主窗口做 transient parent | 直接 `return False`，前端已弹出"已打开登录窗口"的提示，但窗口不会出现 |
 | `GLib.timeout_add(500, App._poll_login)` | 消费 `PENDING_LOGIN` 标记 | 桥接服务收到"打开登录窗口"只是塞标记，没人取走，同样不开窗 |
 
+### 手工创建网盘挂载（必须带默认字段）
+
+壳只会**更新**已有挂载的 cookie，不会创建挂载。用管理接口建存储时，
+`addition` 不能只给 `cookie`——缺字段会让驱动拼出非法请求参数，列目录报
+`failed to list objs: query fail [61004]`（同一个 cookie 用 curl 直连夸克 API 却是正常的，
+很容易误判成 cookie 或 UA 问题）。
+
+正确的最小 `addition`（夸克）：
+
+```json
+{
+  "cookie": "<粘贴完整 cookie>",
+  "root_folder_id": "0",
+  "order_by": "none",
+  "order_direction": "asc",
+  "use_transcoding_address": false,
+  "only_list_video_file": false,
+  "AdditionVersion": 2
+}
+```
+
+```bash
+TOK=$(curl -s -X POST http://127.0.0.1:5244/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"<admin>","password":"<pwd>"}' | jq -r .data.token)
+curl -s -X POST http://127.0.0.1:5244/api/admin/storage/create \
+  -H "Authorization: $TOK" -H 'Content-Type: application/json' \
+  -d '{"mount_path":"/夸克网盘","driver":"Quark","order":0,"cache_expiration":30,
+       "status":"work","addition":"<上面的 JSON 字符串>"}'
+```
+
+关键就是 `root_folder_id` 要给 `"0"`、`order_by` 给 `"none"`（驱动会对空串拼出 `_sort=file_type:asc,:`）。
+
