@@ -2,12 +2,15 @@
 # -*- coding: utf-8 -*-
 """OpenList 桌面外壳（极简窗口层）。
 
-原 app.py 用 Gtk.Application(单实例) + WebKit，在本机偶发白屏：WebView 已挂载、
-尺寸正常，但 load-changed 永不 FINISHED（单实例还会把后续启动"激活"到坏实例上）。
+原 app.py 用 Gtk.Application(单实例)+WebKit 在本机偶发白屏（WebView 已挂载、尺寸正常，
+但 load-changed 永不 FINISHED；单实例还会把后续启动"激活"到坏实例上）。
 这里只替换窗口层：后端 / 桥接 / 前端页面完全复用 app.py。
 
-启动顺序很关键：桥接服务起来 → 等端口 → 先登录拿 token → 再开窗加载页面，
-否则页面会先拿到"未初始化"，显示成"首次使用"。
+启动优化（2026-12-08）：
+  1) 后端线程先起，和 GTK 初始化并行（原来串行，白等 ~1.2 秒）；
+  2) 窗口一建好就先显示一张本地启动页（不联网，几十毫秒），
+     后端就绪后再切到真正的界面——用户不会盯着白屏；
+  3) 页面切换用 GLib.idle_add 回主线程。
 """
 import os, sys, threading, time, socket
 sys.path.insert(0, "/usr/lib/openlist-deck")
@@ -16,7 +19,35 @@ import app as ol          # noqa: E402
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.0")
-from gi.repository import Gtk, WebKit2 as WebKit   # noqa: E402
+from gi.repository import Gtk, GLib, WebKit2 as WebKit   # noqa: E402
+
+T0 = time.time()
+
+
+def L(msg):
+    ol.log("[boot] %-14s %5.2fs" % (msg, time.time() - T0))
+
+
+SPLASH = """<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+html,body{height:100%;margin:0}
+body{display:flex;align-items:center;justify-content:center;
+     font-family:"Noto Sans CJK SC",sans-serif;background:#f6f8fb;color:#5b6472}
+.box{text-align:center}
+.logo{width:64px;height:64px;border-radius:16px;background:linear-gradient(135deg,#4a8cff,#2f6fe4);
+      margin:0 auto 18px;display:flex;align-items:center;justify-content:center;
+      color:#fff;font-size:30px;font-weight:600;box-shadow:0 10px 24px rgba(47,111,228,.28)}
+.t{font-size:16px;letter-spacing:.5px}
+.s{margin-top:10px;font-size:12.5px;color:#98a2b3}
+.bar{width:132px;height:3px;border-radius:2px;background:#e3e9f2;margin:18px auto 0;overflow:hidden}
+.bar i{display:block;width:40%;height:100%;border-radius:2px;
+       background:linear-gradient(90deg,#4a8cff,#7aa9ff);animation:run 1.1s infinite ease-in-out}
+@keyframes run{0%{transform:translateX(-100%)}100%{transform:translateX(330%)}}
+</style></head><body><div class="box">
+<div class="logo">O</div>
+<div class="t">OpenList</div>
+<div class="s">正在启动…</div>
+<div class="bar"><i></i></div>
+</div></body></html>"""
 
 
 def wait_port(port, tries=200):
@@ -25,19 +56,33 @@ def wait_port(port, tries=200):
             with socket.create_connection(("127.0.0.1", port), timeout=0.1):
                 return True
         except OSError:
-            time.sleep(0.05)
+            time.sleep(0.02)
     return False
 
 
 def main():
+    ready = threading.Event()
+    state = {"ok": False}
+
+    # 1) 后端先起（和 GTK 初始化并行，省掉原来的串行等待）
+    def _backend():
+        try:
+            ol.ensure_server()
+            state["ok"] = True
+        except Exception as exc:  # noqa: BLE001
+            ol.log("[boot] 后端启动失败，界面照常加载:", exc)
+        finally:
+            ready.set()
+            L("后端就绪")
+
+    threading.Thread(target=_backend, daemon=True).start()
+
+    # 2) 桥接服务（页面依赖它，跟后端无关，可以立刻起）
     threading.Thread(target=ol.serve_ui, daemon=True).start()
     wait_port(ol.UI_PORT)
-    # 先登录（此时 GTK 还没起来，阻塞无副作用）
-    try:
-        ol.ensure_server()
-    except Exception as exc:  # noqa: BLE001
-        ol.log("[boot] 后端启动失败，界面照常加载:", exc)
+    L("UI 端口就绪")
 
+    # 3) 窗口 + 启动页（本地 HTML，不联网，几十毫秒就能画出来）
     win = Gtk.Window(title="OpenList")
     try:
         from gi.repository import Gdk
@@ -48,7 +93,6 @@ def main():
     except Exception:  # noqa: BLE001
         win.set_default_size(1280, 800)
 
-    # 持久化 cookie：登录一次，重启后仍是登录态
     base = os.path.join(os.path.expanduser("~"), ".local/share/openlist-app/webkit")
     os.makedirs(base, exist_ok=True)
     ctx = WebKit.WebContext()
@@ -57,29 +101,64 @@ def main():
             os.path.join(base, "cookies"), WebKit.CookiePersistentStorage.TEXT)
     except Exception as exc:  # noqa: BLE001
         ol.log("[ui] cookie 持久化失败:", exc)
+
     wv = WebKit.WebView(web_context=ctx)
     win.add(wv)
 
-    def on_load(_w, ev):
-        if ev == WebKit.LoadEvent.FINISHED:
-            ol.log("[ui] 界面已加载")
-
-    # app.py 的 open_web_login() 需要从这里拿主窗口（APP["v"].window），
-    # 不注册的话点网盘只会弹"已打开登录窗口"的提示，窗口实际不会出现。
     class _ShellRef:
         pass
     _ref = _ShellRef()
     _ref.window = win
     ol.APP["v"] = _ref
 
+    def show_ui():
+        wv.load_uri("http://127.0.0.1:%d/" % ol.UI_PORT)
+        L("开始加载界面")
+        return False
+
+    def on_load(w, ev):
+        if ev == WebKit.LoadEvent.FINISHED:
+            # REAL-UI-ONLY：启动页(load_html)也会触发 FINISHED，别混进"界面已加载"
+            uri = (w.get_uri() or "")
+            if not uri.startswith("http://127.0.0.1:"):
+                return
+            ol.log("[ui] 界面已加载")
+            L("界面已加载")
+
     wv.connect("load-changed", on_load)
     wv.connect("load-failed", lambda w, e, u, err: (ol.log("[ui] 加载失败:", u, err), False)[1])
     win.connect("destroy", Gtk.main_quit)
-    win.show_all()
-    wv.load_uri("http://127.0.0.1:%d/" % ol.UI_PORT)
 
-    # 桥接服务收到"打开登录窗口"只是往 PENDING_LOGIN 里塞个标记，
-    # 真正开窗由 GTK 主线程的定时器取走（原 app.py 里是 App._poll_login）。
+    wv.load_html(SPLASH, "file:///")
+    win.show_all()
+    L("窗口已显示(启动页)")
+
+    # 4) 后端就绪 → 切到真界面；万一后端卡住，最多等 8 秒也切（界面会自己重试）
+    def _wait_then_switch():
+        ready.wait(8)
+        GLib.idle_add(show_ui)
+        return False
+
+    threading.Thread(target=_wait_then_switch, daemon=True).start()
+
+    # PREFETCH：后端就绪后悄悄把根目录下每个挂载的首屏拉一遍。
+    # 第一次访问要走远端 API（夸克 340ms / 百度 445ms），之后是 openlist 的缓存（~22ms），
+    # 预热后用户点进去就是瞬开。
+    def _prefetch():
+        time.sleep(0.3)
+        try:
+            for it in ol.fs_list("/"):
+                if it.get("isDir"):
+                    try:
+                        ol.fs_list("/" + it["name"])
+                    except Exception:  # noqa: BLE001
+                        pass
+        except Exception:  # noqa: BLE001
+            pass
+
+    threading.Thread(target=_prefetch, daemon=True).start()
+
+    # 桥接收到"打开登录窗口"只是塞标记，靠这个定时器取走（原 app.py 的 App._poll_login）
     def _poll_login():
         try:
             ol.App._poll_login(None)
@@ -87,15 +166,18 @@ def main():
             ol.log("[login] 轮询异常:", exc)
         return True
 
-    from gi.repository import GLib
     GLib.timeout_add(500, _poll_login)
 
     Gtk.main()
-    try:
-        import subprocess
-        subprocess.run(["pkill", "-x", "openlist"], timeout=3)
-    except Exception:  # noqa: BLE001
-        pass
+    ol.log("[exit] 界面关闭")
+    # KEEP-BACKEND：默认不杀后端。openlist 二进制冷启动要 1~2.7 秒，
+    # 留着它下次开应用就是秒开；设 OPENLIST_KEEP_BACKEND=0 可恢复退出即杀。
+    if os.environ.get("OPENLIST_KEEP_BACKEND", "1") == "0":
+        try:
+            import subprocess
+            subprocess.run(["pkill", "-x", "openlist"], timeout=3)
+        except Exception:  # noqa: BLE001
+            pass
     return 0
 
 
