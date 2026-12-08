@@ -361,6 +361,18 @@ def fs_get(path):
 
 def _open_raw(path):
     if path == BD_MOUNT or path.startswith(BD_MOUNT + "/"):
+        # BD-RAW-VIA-DRIVER：优先用 OpenList 驱动取直链（认开放平台 token），
+        # 拿不到再退回 cookie 直连（需要完整 STOKEN）。
+        try:
+            data = fs_get(path)
+            url = data.get("raw_url")
+            if not url:
+                raise RuntimeError("驱动没有返回 raw_url")
+            req = urllib.request.Request(url, headers={"User-Agent": BD_UA})
+            return urllib.request.urlopen(req, timeout=60), {
+                "size": data.get("size") or 0, "name": os.path.basename(path)}
+        except Exception as exc:  # noqa: BLE001
+            log("[bd] 驱动取直链失败，退回 cookie 直连:", exc)
         inner = path[len(BD_MOUNT):] or "/"
         url = bd_dlink(inner)
         req = urllib.request.Request(url, headers={"Cookie": _bd_cookie(), "User-Agent": BD_UA,
@@ -1080,7 +1092,15 @@ class Handler(BaseHTTPRequestHandler):
             p = (q.get("path") or ["/"])[0]
             try:
                 if p == BD_MOUNT or p.startswith(BD_MOUNT + "/"):
-                    self._json({"ok": True, "path": p, "items": bd_list(p)})
+                    # BD-LIST-VIA-DRIVER：优先走 OpenList 的百度驱动（支持开放平台
+                    # token/access_token，扫码得到的 BDUSS 驱动不认）；驱动不可用时
+                    # 再退回原来的 cookie 直连（需要完整 STOKEN）。
+                    try:
+                        items = fs_list(p)
+                    except Exception as exc:  # noqa: BLE001
+                        log("[bd] 驱动不可用，退回 cookie 直连:", exc)
+                        items = bd_list(p)
+                    self._json({"ok": True, "path": p, "items": items})
                     return
                 self._json({"ok": True, "path": p, "items": fs_list(p)})
             except Exception as exc:  # noqa: BLE001
