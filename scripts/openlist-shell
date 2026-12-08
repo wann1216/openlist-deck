@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""OpenList 桌面外壳（极简窗口层）。
+
+原 app.py 用 Gtk.Application(单实例) + WebKit，在本机偶发白屏：WebView 已挂载、
+尺寸正常，但 load-changed 永不 FINISHED（单实例还会把后续启动"激活"到坏实例上）。
+这里只替换窗口层：后端 / 桥接 / 前端页面完全复用 app.py。
+
+启动顺序很关键：桥接服务起来 → 等端口 → 先登录拿 token → 再开窗加载页面，
+否则页面会先拿到"未初始化"，显示成"首次使用"。
+"""
+import os, sys, threading, time, socket
+sys.path.insert(0, "/usr/lib/openlist-deck")
+import app as ol          # noqa: E402
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("WebKit2", "4.0")
+from gi.repository import Gtk, WebKit2 as WebKit   # noqa: E402
+
+
+def wait_port(port, tries=200):
+    for _ in range(tries):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.1):
+                return True
+        except OSError:
+            time.sleep(0.05)
+    return False
+
+
+def main():
+    threading.Thread(target=ol.serve_ui, daemon=True).start()
+    wait_port(ol.UI_PORT)
+    # 先登录（此时 GTK 还没起来，阻塞无副作用）
+    try:
+        ol.ensure_server()
+    except Exception as exc:  # noqa: BLE001
+        ol.log("[boot] 后端启动失败，界面照常加载:", exc)
+
+    win = Gtk.Window(title="OpenList")
+    try:
+        from gi.repository import Gdk
+        d = Gdk.Display.get_default()
+        m = d.get_primary_monitor() or d.get_monitor(0)
+        geo = m.get_workarea()
+        win.set_default_size(max(1024, int(geo.width * 0.9)), max(680, int(geo.height * 0.9)))
+    except Exception:  # noqa: BLE001
+        win.set_default_size(1280, 800)
+
+    # 持久化 cookie：登录一次，重启后仍是登录态
+    base = os.path.join(os.path.expanduser("~"), ".local/share/openlist-app/webkit")
+    os.makedirs(base, exist_ok=True)
+    ctx = WebKit.WebContext()
+    try:
+        ctx.get_cookie_manager().set_persistent_storage(
+            os.path.join(base, "cookies"), WebKit.CookiePersistentStorage.TEXT)
+    except Exception as exc:  # noqa: BLE001
+        ol.log("[ui] cookie 持久化失败:", exc)
+    wv = WebKit.WebView(web_context=ctx)
+    win.add(wv)
+
+    def on_load(_w, ev):
+        if ev == WebKit.LoadEvent.FINISHED:
+            ol.log("[ui] 界面已加载")
+
+    wv.connect("load-changed", on_load)
+    wv.connect("load-failed", lambda w, e, u, err: (ol.log("[ui] 加载失败:", u, err), False)[1])
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    wv.load_uri("http://127.0.0.1:%d/" % ol.UI_PORT)
+
+    Gtk.main()
+    try:
+        import subprocess
+        subprocess.run(["pkill", "-x", "openlist"], timeout=3)
+    except Exception:  # noqa: BLE001
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

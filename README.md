@@ -9,6 +9,61 @@
 
 ![阅读器](docs/ol_reader.png)
 
+---
+
+## 麒麟桌面版（aarch64 / Linux 桌面）
+
+与掌机版共用同一份 `app.py` / `ui/`，只额外提供桌面窗口层：
+
+```bash
+install -Dm755 scripts/openlist-shell   /usr/lib/openlist-deck/openlist-shell
+install -Dm755 scripts/openlist-desktop /usr/bin/openlist-deck
+install -Dm644 assets/openlist-icon-rounded.png /usr/share/icons/hicolor/256x256/apps/openlist-deck.png
+```
+
+`.desktop` 需要两行（**没有 `StartupWMClass` 时 UKUI/UK 任务栏匹配不到窗口，只会画一个齿轮占位**）：
+
+```ini
+Exec=/usr/bin/openlist-deck
+Icon=openlist-deck
+StartupWMClass=app.py
+```
+
+### 为什么需要 `openlist-shell`
+
+`app.py` 用的是 `Gtk.Application` —— 天生**单实例**。一旦某次启动卡死（典型诱因：数据目录
+`~/.local/share/openlist` 权限坏掉，openlist 后端读不到 `config.json`，前端等 45 秒超时），
+后面每次启动都只是"激活"那个僵尸实例，新进程立刻退出：
+
+```
+[ui] cookie 持久化: ...
+[boot] openlist 已就绪
+[auth] 登录成功              ← 日志永远停在这里
+（没有 [ui] 界面已加载，窗口一片白）
+```
+
+`scripts/openlist-shell` 只替换窗口层（`import app as ol` 复用后端），并且把启动顺序固定成：
+
+```
+serve_ui() → 等 5250 端口可连 → ensure_server() 取 token → 开窗 → load
+```
+
+顺带两个坑：
+- **加载要等桥接端口**：`serve_ui` 跑在子线程，端口要几十毫秒才 listen，直接 load 会 connection refused，WebKit 只留白页且不重试；
+- **持久化 cookie**：`WebContext().get_cookie_manager().set_persistent_storage(...)`，否则每次重启都要重新登录。
+
+### 已知数据问题
+
+权限事故后 openlist 会重建数据库（`x_users` 只剩 `guest`、`x_storages` 为空）。管理员可以走
+UI 的「首次使用」创建，也可以直接打桥接接口：
+
+```bash
+curl "http://127.0.0.1:5250/api/init/create?u=<用户名>&p=<密码>"
+```
+
+存储（云盘挂载）只能在界面里重新添加。
+
+
 ## 它解决什么
 
 OpenList 的网页版是桌面布局：1920 宽的掌机屏幕上只有中间一条窄栏，字号按鼠标设计，手柄更难用。

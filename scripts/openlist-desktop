@@ -1,0 +1,10 @@
+#!/bin/sh
+# OpenList 桌面版启动器（麒麟 V10 / aarch64 桌面）
+#
+# 原 app.py 用 Gtk.Application（单实例）+ WebKit：一旦某次启动卡死
+# （比如数据目录权限坏掉、后端起不来），之后每次启动都只是"激活"那个
+# 僵尸实例，新进程立刻退出 —— 表现就是窗口一片白、日志停在 [auth] 登录成功。
+# 这里改用 scripts/openlist-shell 的普通窗口层，并先清掉残留实例。
+pkill -f "/usr/lib/openlist-deck/app.py" >/dev/null 2>&1 || true
+sleep 1
+exec /usr/bin/python3 /usr/lib/openlist-deck/openlist-shell "$@"
