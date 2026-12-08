@@ -1405,20 +1405,33 @@ def open_web_login(kind):
         tip.set_text("检测到登录，正在写入并重载…（约 5 秒）")
         cookie = "; ".join("%s=%s" % (k, v) for k, v in picked.items())
         log("[login] 写入 %d 个 cookie 并准备重载" % len(picked))
-        try:
-            res2 = login_netdisk(kind, cookie)
-        except Exception as exc:  # noqa: BLE001
-            log("[login] 写入失败:", exc)
-            tip.set_text("写入失败: %s（可按 B 关闭）" % exc)
-            state["done"] = False
-            return
-        v = res2.get("verify") or {}
-        log("[login] 验证结果: %s" % json.dumps(v, ensure_ascii=False)[:200])
-        win.close()
-        if v.get("ok"):
-            app.back_to_disk("/夸克网盘", "夸克网盘 已登录，可见 %d 项" % v["count"])
-        else:
-            app.back_to_disk("/", "夸克凭据已写入，但打不开：%s" % (v.get("error") or "")[:60])
+        # ASYNC-VERIFY：写 cookie → 重启 openlist → 验证，全程 30~90 秒的网络/进程操作，
+        # 放在 GTK 主线程里会把界面冻住（桌面直接弹"应用程序未响应"）。丢到工作线程，
+        # UI 更新一律用 GLib.idle_add 回到主线程。
+        def _work():
+            try:
+                res2 = login_netdisk(kind, cookie)
+            except Exception as exc:  # noqa: BLE001
+                log("[login] 写入失败:", exc)
+                def _fail():
+                    tip.set_text("写入失败: %s（可按 B 关闭）" % exc)
+                    state["done"] = False
+                    return False
+                GLib.idle_add(_fail)
+                return
+            v = res2.get("verify") or {}
+            log("[login] 验证结果: %s" % json.dumps(v, ensure_ascii=False)[:200])
+
+            def _done():
+                win.close()
+                if v.get("ok"):
+                    app.back_to_disk("/夸克网盘", "夸克网盘 已登录，可见 %d 项" % v["count"])
+                else:
+                    app.back_to_disk("/", "夸克凭据已写入，但打不开：%s" % (v.get("error") or "")[:60])
+                return False
+            GLib.idle_add(_done)
+
+        threading.Thread(target=_work, daemon=True).start()
 
     wv.load_uri(url)
     state["timer"] = GLib.timeout_add(2000, lambda: (grab(False), True)[1])
