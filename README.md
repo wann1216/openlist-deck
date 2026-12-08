@@ -241,3 +241,20 @@ curl -s -X POST http://127.0.0.1:5244/api/admin/storage/create \
 
 > `load-changed` 的 FINISHED 对启动页也会触发，日志里按 URI 区分（只认 `http://127.0.0.1:`）。
 
+### 安装（deb）
+
+```bash
+sudo dpkg -i openlist-deck-v1.1.0-kylin.deb
+# 依赖缺失时：
+sudo apt -f install
+```
+
+装完菜单里就有 OpenList（圆角云朵图标）。卸载：
+
+```bash
+sudo dpkg -r openlist-deck
+```
+
+包内容：`/usr/bin/openlist-deck`（启动器）、`/usr/lib/openlist-deck/{app.py,openlist-shell,ui/}`、
+桌面项、6 个尺寸图标。`postinst` 会刷新图标缓存和桌面数据库。
+
