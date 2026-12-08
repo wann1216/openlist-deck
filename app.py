@@ -1349,12 +1349,18 @@ def open_web_login(kind):
         if state["busy"] or state["done"]:
             return
         state["busy"] = True
-        cm.get_all_cookies(None, on_cookies, manual)
+        # COOKIE-COMPAT：WebKit2GTK 4.0 的 CookieManager 没有 get_all_cookies
+        # （那是 4.1+ 的 API），按 URI 取即可；4.1 上仍走原来的全局接口。
+        if hasattr(cm, "get_all_cookies"):
+            cm.get_all_cookies(None, on_cookies, manual)
+        else:
+            cm.get_cookies(url, None, on_cookies, manual)
 
     def on_cookies(_cm, res, manual):
         state["busy"] = False
         try:
-            cookies = cm.get_all_cookies_finish(res) or []
+            finish = getattr(cm, "get_all_cookies_finish", None) or cm.get_cookies_finish
+            cookies = finish(res) or []
         except Exception as exc:  # noqa: BLE001
             if manual:
                 tip.set_text("读 cookie 失败: %s" % exc)
