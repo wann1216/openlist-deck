@@ -51,7 +51,7 @@ const KB_ROWS = [
   ['空格', '删除', '关闭']
 ];
 
-function fmtSize(n) {
+function dlFmt(n) {
   if (!n) return '—';
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
   let i = 0, v = n;
@@ -80,7 +80,7 @@ function setRows() {
     { k: '图标大小', v: cfg.tile, act: 'tile' },
     { k: '排序方式', v: cfg.sort, act: 'sort' },
     { k: '隐藏文件', v: cfg.hideDots ? '开' : '关', act: 'hideDots' },
-    { k: '下载目录', v: '~/Downloads', act: '' },
+    { k: '下载目录', v: '~/Downloads', act: 'reveal' },
     { k: '当前账号', v: window.__user || 'wann.', act: '' },
     { k: 'OpenList 版本', v: 'v4.2.10', act: '' },
   ];
@@ -155,6 +155,11 @@ function adjustSetting(dir) {
     let i = SORTS.indexOf(cfg.sort);
     i = (i + dir + SORTS.length) % SORTS.length;
     pushSettings({ sort: SORTS[i] }).then(() => load(path, true));
+  } else if (act === 'reveal') {
+    fetch('/api/reveal?path=' + encodeURIComponent('~/Downloads'))
+      .then((r) => r.json())
+      .then((d) => { if (!d.ok) toast(d.msg || '打不开文件管理器'); })
+      .catch((e) => toast('打不开文件管理器：' + e));
   } else if (act === 'hideDots') {
     pushSettings({ hideDots: !cfg.hideDots }).then(() => load(path, true));
   }
@@ -252,7 +257,7 @@ function render(keepFocus) {
     t.innerHTML =
       `<div class="face">${glyph(it)}${isZip ? '<div class="badge">安装</div>' : ''}` +
       `${picked ? '<div class="tick">✓</div>' : ''}</div>
-       <div class="cap">${it.name}${it.isDir ? '' : ' · ' + fmtSize(it.size)}</div>`;
+       <div class="cap">${it.name}${it.isDir ? '' : ' · ' + dlFmt(it.size)}</div>`;
     t.dataset.idx = i;
     t.addEventListener('mouseenter', () => { if (focus !== i) { focus = i; paint(); } });
     t.addEventListener('click', () => { focus = i; paint(); enter(); });
@@ -440,14 +445,92 @@ async function doInstall() {
   }
 }
 
+// ---- 下载任务：带进度、可取消、完成后直接打开所在文件夹 ----
+const DLS = new Map();
+let dlTimer = 0;
+
+function dlSizeTxt(n) {
+  if (!n) return '0 B';
+  const u = ['B', 'KB', 'MB', 'GB'];
+  let i = 0, x = n;
+  while (x >= 1024 && i < u.length - 1) { x /= 1024; i++; }
+  return (i === 0 ? x : x.toFixed(1)) + ' ' + u[i];
+}
+
+function renderDls() {
+  let box = document.getElementById('dlbox');
+  if (!DLS.size) { if (box) box.remove(); return; }
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'dlbox';
+    box.className = 'dlbox';
+    document.body.appendChild(box);
+  }
+  box.innerHTML = '';
+  DLS.forEach((t, id) => {
+    const pct = t.total ? Math.min(100, Math.round(t.done * 100 / t.total)) : (t.state === 'done' ? 100 : 0);
+    const row = document.createElement('div');
+    row.className = 'dlrow ' + (t.state || '');
+    const tail = t.state === 'done'
+      ? '<button class="dlbtn ok" data-open="' + id + '">打开文件夹</button>'
+      : (t.state === 'error'
+          ? '<button class="dlbtn" data-close="' + id + '">关闭</button>'
+          : '<button class="dlbtn" data-cancel="' + id + '">取消</button>');
+    row.innerHTML =
+      '<div class="dlhead"><span class="dlname">' + t.name + '</span>' + tail + '</div>' +
+      '<div class="dlbar"><i style="width:' + pct + '%"></i></div>' +
+      '<div class="dlmeta">' + (t.state === 'error'
+          ? ('失败：' + (t.error || ''))
+          : (t.state === 'done'
+              ? ('已完成 · ' + dlSizeTxt(t.done))
+              : (pct + '% · ' + dlSizeTxt(t.done) + (!t.total ? '' : ' / ' + dlSizeTxt(t.total)) +
+                 (t.speed ? ' · ' + dlSizeTxt(t.speed) + '/s' : '')))) + '</div>';
+    box.appendChild(row);
+  });
+  box.querySelectorAll('[data-cancel]').forEach((b) => {
+    b.onclick = () => { fetch('/api/dl/cancel?id=' + b.dataset.cancel); };
+  });
+  box.querySelectorAll('[data-close]').forEach((b) => {
+    b.onclick = () => { DLS.delete(b.dataset.close); renderDls(); };
+  });
+  box.querySelectorAll('[data-open]').forEach((b) => {
+    b.onclick = () => {
+      const t = DLS.get(b.dataset.open);
+      fetch('/api/reveal?path=' + encodeURIComponent((t && t.path) || '~/Downloads'))
+        .then((r) => r.json())
+        .then((d) => { if (!d.ok) toast(d.msg || '打不开文件管理器'); });
+    };
+  });
+}
+
+async function pollDls() {
+  try {
+    const r = await fetch('/api/dl/progress');
+    const d = await r.json();
+    if (d && d.items) {
+      d.items.forEach((it) => {
+        const cur = DLS.get(it.id);
+        if (cur) Object.assign(cur, it);
+      });
+      // 已结束又不在列表里的清理掉（保留 recent 30 秒）
+      renderDls();
+      const anyRunning = [...DLS.values()].some((t) => t.state !== 'done' && t.state !== 'error');
+      if (!anyRunning && dlTimer) { clearInterval(dlTimer); dlTimer = 0; }
+    }
+  } catch (e) { /* 忽略 */ }
+}
+
 function download(p) {
-  toast('开始下载');
-  const a = document.createElement('a');
-  a.href = '/api/dl?path=' + encodeURIComponent(p);
-  a.download = p.split('/').pop();
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+  fetch('/api/dl/start?path=' + encodeURIComponent(p))
+    .then((r) => r.json())
+    .then((d) => {
+      if (!d.ok) throw new Error(d.error || '启动失败');
+      DLS.set(d.id, { id: d.id, name: d.name, path: d.path, done: 0, total: 0, state: 'starting', speed: 0 });
+      renderDls();
+      if (!dlTimer) dlTimer = setInterval(pollDls, 700);
+      toast('开始下载 ' + d.name);
+    })
+    .catch((e) => toast('下载失败：' + (e.message || e)));
 }
 
 function enter() {

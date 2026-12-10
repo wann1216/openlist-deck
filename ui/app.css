@@ -529,3 +529,20 @@ input { -webkit-user-select: text; user-select: text; }
 .acts span { cursor: pointer; padding: 2px 6px; border-radius: 6px; }
 .acts span:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
 .gear { cursor: pointer; }
+
+/* ===== 下载进度卡片（右下角） ===== */
+.dlbox{position:fixed;right:18px;bottom:18px;width:310px;display:flex;flex-direction:column;gap:8px;z-index:60;pointer-events:none;}
+.dlrow{pointer-events:auto;background:rgba(24,28,36,.92);border:1px solid rgba(255,255,255,.12);
+  border-radius:12px;padding:9px 11px;box-shadow:0 6px 24px rgba(0,0,0,.35);}
+.dlhead{display:flex;align-items:center;gap:8px;font-size:12.5px;}
+.dlname{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fff;}
+.dlbtn{font:inherit;font-size:11px;line-height:1;padding:4px 10px;border-radius:999px;
+  border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#e2e8f0;cursor:pointer;}
+.dlbtn:hover{border-color:rgba(255,255,255,.5);}
+.dlbtn.ok{background:linear-gradient(135deg,#25a9ff,#0284c7);border-color:rgba(56,189,248,.6);color:#fff;}
+.dlbar{height:5px;border-radius:3px;background:rgba(255,255,255,.12);margin:8px 0 5px;overflow:hidden;}
+.dlbar i{display:block;height:100%;width:0;border-radius:3px;
+  background:linear-gradient(90deg,#7dd3fc,#25a9ff);transition:width .3s ease;}
+.dlmeta{font-size:10.5px;color:#94a3b8;}
+.dlrow.done .dlmeta{color:#7dd3fc;}
+.dlrow.error .dlmeta{color:#f87171;}

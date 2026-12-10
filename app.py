@@ -368,11 +368,31 @@ def _open_raw(path):
             url = data.get("raw_url")
             if not url:
                 raise RuntimeError("驱动没有返回 raw_url")
-            req = urllib.request.Request(url, headers={"User-Agent": BD_UA})
-            return urllib.request.urlopen(req, timeout=60), {
-                "size": data.get("size") or 0, "name": os.path.basename(path)}
+            # 百度直链要带 Cookie + Referer，只给 UA 会 403
+            hdrs_try = [
+                {"User-Agent": BD_UA, "Referer": "https://pan.baidu.com/", "Cookie": _bd_cookie()},
+                {"User-Agent": BD_UA, "Referer": "https://pan.baidu.com/"},
+                {"User-Agent": BD_UA},
+            ]
+            last = None
+            for h in hdrs_try:
+                try:
+                    return urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=60), {
+                        "size": data.get("size") or 0, "name": os.path.basename(path)}
+                except Exception as exc:  # noqa: BLE001
+                    last = exc
+            raise last or RuntimeError("直链取不到")
         except Exception as exc:  # noqa: BLE001
             log("[bd] 驱动取直链失败，退回 cookie 直连:", exc)
+        # 先试本机 /d 流：OpenList 服务端会自己处理百度鉴权
+        try:
+            durl = "http://127.0.0.1:%d/d%s?token=%s" % (
+                OL_PORT, urllib.parse.quote(path), urllib.parse.quote(TOKEN["v"]))
+            resp = urllib.request.urlopen(durl, timeout=60)
+            log("[bd] 走本机 /d 流兜底")
+            return resp, {"size": 0, "name": os.path.basename(path)}
+        except Exception as exc:  # noqa: BLE001
+            log("[bd] /d 流也不通，退回 cookie 直连:", exc)
         inner = path[len(BD_MOUNT):] or "/"
         url = bd_dlink(inner)
         req = urllib.request.Request(url, headers={"Cookie": _bd_cookie(), "User-Agent": BD_UA,
@@ -1108,6 +1128,27 @@ class Handler(BaseHTTPRequestHandler):
             return
         if u.path == "/api/dl":
             return self._download((q.get("path") or [""])[0])
+        if u.path == "/api/dl/start":
+            try:
+                t = dl_start((q.get("path") or [""])[0])
+                self._json({"ok": True, "id": t["id"], "name": t["name"], "path": t["path"]})
+            except Exception as exc:  # noqa: BLE001
+                self._json({"ok": False, "error": str(exc)}, 500)
+            return
+        if u.path == "/api/dl/progress":
+            self._json({"ok": True, **dl_snapshot((q.get("id") or [""])[0])})
+            return
+        if u.path == "/api/dl/cancel":
+            tid = (q.get("id") or [""])[0]
+            with DL_LOCK:
+                if tid in DL_TASKS:
+                    DL_TASKS[tid]["cancel"] = True
+            self._json({"ok": True})
+            return
+        if u.path == "/api/reveal":
+            ok = reveal((q.get("path") or ["~/Downloads"])[0])
+            self._json({"ok": ok, "msg": "" if ok else "打不开文件管理器"})
+            return
         if u.path == "/api/read":
             try:
                 self._json(read_path((q.get("path") or [""])[0]))
@@ -1243,6 +1284,126 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
         except Exception as exc:  # noqa: BLE001
             log("[dl] 中断:", exc)
+
+
+# ---------------- 下载任务（带进度，落到 ~/Downloads） ----------------
+DL_TASKS = {}
+DL_SEQ = [0]
+DL_LOCK = threading.Lock()
+
+
+def _dl_dir():
+    d = os.path.expanduser("~/Downloads")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _dl_worker(tid, remote, dest):
+    task = DL_TASKS.get(tid)
+    if not task:
+        return
+    tmp = dest + ".part"
+    try:
+        resp, _meta = _open_raw(remote)
+        total = 0
+        try:
+            total = int(resp.headers.get("Content-Length") or 0)
+        except Exception:  # noqa: BLE001
+            total = 0
+        with DL_LOCK:
+            task["total"] = total
+            task["state"] = "running"
+        done = 0
+        t0 = time.time()
+        with open(tmp, "wb") as f:
+            while True:
+                if task.get("cancel"):
+                    raise RuntimeError("已取消")
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                with DL_LOCK:
+                    task["done"] = done
+                    el = max(0.001, time.time() - t0)
+                    task["speed"] = int(done / el)
+        os.replace(tmp, dest)
+        with DL_LOCK:
+            task["state"] = "done"
+            task["done"] = done
+            task["path"] = dest
+            task["elapsed"] = round(time.time() - t0, 1)
+    except Exception as exc:  # noqa: BLE001
+        log("[dl-task]", exc)
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:  # noqa: BLE001
+            pass
+        with DL_LOCK:
+            task["state"] = "error"
+            task["error"] = str(exc)
+
+
+def dl_start(remote):
+    name = os.path.basename(remote) or "download.bin"
+    dest = os.path.join(_dl_dir(), name)
+    base, ext = os.path.splitext(dest)
+    n = 1
+    while os.path.exists(dest):
+        dest = "%s(%d)%s" % (base, n, ext)
+        n += 1
+    with DL_LOCK:
+        DL_SEQ[0] += 1
+        tid = str(DL_SEQ[0])
+        DL_TASKS[tid] = {"id": tid, "name": os.path.basename(dest), "remote": remote,
+                         "path": dest, "done": 0, "total": 0, "speed": 0,
+                         "state": "starting", "error": "", "cancel": False}
+    threading.Thread(target=_dl_worker, args=(tid, remote, dest), daemon=True).start()
+    return DL_TASKS[tid]
+
+
+def dl_snapshot(tid=""):
+    with DL_LOCK:
+        if tid:
+            return dict(DL_TASKS.get(tid) or {})
+        return {"items": [dict(v) for v in DL_TASKS.values()]}
+
+
+def reveal(path):
+    """用系统文件管理器打开目录（给文件就打开它所在目录）。"""
+    p = os.path.expanduser(path or "~/Downloads")
+    if os.path.isfile(p):
+        p = os.path.dirname(p)
+    if not os.path.isdir(p):
+        try:
+            os.makedirs(p, exist_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+    # 按优先级试：xdg-open（走默认关联）→ 常见文件管理器 → gio → FileManager1
+    cmd = None
+    for cand in (["xdg-open", p], ["peony", p], ["caja", p], ["nautilus", p], ["dolphin", p], ["gio", "open", p]):
+        if shutil.which(cand[0]):
+            cmd = cand
+            break
+    if cmd:
+        try:
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+            log("[reveal]", " ".join(cmd))
+            return True
+        except Exception as exc:  # noqa: BLE001
+            log("[reveal] 失败:", exc)
+    try:
+        subprocess.run(["dbus-send", "--session", "--dest=org.freedesktop.FileManager1",
+                        "--type=method_call", "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1.ShowFolders",
+                        "array:string:file://" + p, "string:"],
+                       check=False, capture_output=True, timeout=8)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def serve_ui():

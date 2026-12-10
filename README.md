@@ -11,6 +11,15 @@
 
 ---
 
+## v1.1.1-kylin（2026-12-10）：下载进度 + 打开文件夹
+
+- **下载进度**：原来点下载是交给 WebKit 的 `<a download>`，应用内看不到。改成后端任务式：
+  `/api/dl/start`（线程落盘 `~/Downloads`，先写 `.part` 再改名）、`/api/dl/progress`（done/total/speed/state）、
+  `/api/dl/cancel`。右下角浮层显示进度条、百分比、速度，完成后按钮变成「打开文件夹」，失败显示原因。
+- **下载目录可点**：设置里 `~/Downloads` 从纯文本改成可点，调用 `/api/reveal` →
+  xdg-open（回退 peony/caja/nautilus/dolphin/gio/dbus FileManager1）。麒麟实测拉起 Peony 到下载目录。
+- 修：新增块里的尺寸格式化函数改名 `dlSizeTxt`，避开文件里已有的 `dlFmt`。
+
 ## 麒麟桌面版（aarch64 / Linux 桌面）
 
 与掌机版共用同一份 `app.py` / `ui/`，只额外提供桌面窗口层：
@@ -244,7 +253,7 @@ curl -s -X POST http://127.0.0.1:5244/api/admin/storage/create \
 ### 安装（deb）
 
 ```bash
-sudo dpkg -i openlist-deck-v1.1.0-kylin.deb
+sudo dpkg -i openlist-deck-v1.1.1-kylin.deb
 # 依赖缺失时：
 sudo apt -f install
 ```
