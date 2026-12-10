@@ -253,7 +253,7 @@ curl -s -X POST http://127.0.0.1:5244/api/admin/storage/create \
 ### 安装（deb）
 
 ```bash
-sudo dpkg -i openlist-deck-v1.1.1-kylin.deb
+sudo dpkg -i openlist-deck-v1.1.2-kylin.deb
 # 依赖缺失时：
 sudo apt -f install
 ```

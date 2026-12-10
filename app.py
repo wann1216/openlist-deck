@@ -360,6 +360,19 @@ def fs_get(path):
 
 
 def _open_raw(path):
+    # 首选：本机 /d + sign 流（OpenList 4.x 的下载入口，存储开了 web_proxy 时由服务端转流，
+    # 不再 302 到网盘 CDN，因此不会因为缺浏览器 cookie 而 403）
+    try:
+        data0 = fs_get(path)
+        sign = data0.get("sign")
+        if sign:
+            u = "http://127.0.0.1:%d/d%s?sign=%s" % (
+                OL_PORT, urllib.parse.quote(path), urllib.parse.quote(sign))
+            resp = urllib.request.urlopen(u, timeout=60)
+            log("[dl] /d?sign= 直取:", os.path.basename(path))
+            return resp, {"size": data0.get("size") or 0, "name": os.path.basename(path)}
+    except Exception as exc:  # noqa: BLE001
+        log("[dl] /d?sign= 失败，退回 raw_url:", exc)
     if path == BD_MOUNT or path.startswith(BD_MOUNT + "/"):
         # BD-RAW-VIA-DRIVER：优先用 OpenList 驱动取直链（认开放平台 token），
         # 拿不到再退回 cookie 直连（需要完整 STOKEN）。
